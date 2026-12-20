@@ -1,0 +1,8 @@
+/first-build/
+*.exe
+*.o
+*.bmp
+*.story
+*.save
+*.log
+*.tmp
