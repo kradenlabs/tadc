@@ -22,7 +22,7 @@ Download the `.exe` under **Assets** and run it from a writable folder so the ga
 
 On a trusted private network, choose **Multiplayer → Host Local Game** as Pomni. The second player chooses **Join Local Game** and enters the host's IPv4 address to play as Jax. Use the same build on both PCs. Sessions accept one guest without a password on TCP port 42842.
 
-**Server Hosting** is coming soon. Connecting a Render instance or physical server will require separate dedicated server software.
+**Multiplayer → Quick Join** tries the [public server list](https://github.com/kradenlabs/tadc-ss/blob/main/public-servers.txt). Press Right on Quick Join to choose a server or R in the list to refresh. **Direct Connect** accepts an address and requests a code only for private servers. Public players can modify shared builds. See [server software and downloads](https://github.com/kradenlabs/tadc-ss) for hosting.
 
 ## Build on Windows
 

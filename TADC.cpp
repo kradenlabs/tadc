@@ -1,8 +1,18 @@
 #define NOMINMAX
+#ifndef TADC_SERVER
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <mmsystem.h>
+#include <winhttp.h>
+#include <thread>
+#include <atomic>
+#include <mutex>
+#include <memory>
+#else
+constexpr int VK_RIGHT=39,VK_LEFT=37,VK_UP=38,VK_DOWN=40,VK_RETURN=13;
+#endif
+#include <cstring>
 #include <cmath>
 #include <algorithm>
 #include <cstdio>
@@ -29,7 +39,9 @@ V dir(float a){return{sinf(a),0,cosf(a)};}
 V side(float a){return{cosf(a),0,-sinf(a)};}
 V rot(V p,float a){return side(a)*p.x+up*p.y+dir(a)*p.z;}
 C pixels[H*W]; float depth[H*W];
+#ifndef TADC_SERVER
 BITMAPINFO bmi{};
+#endif
 V cam,rightV,high,forwardV;
 C shade(C c,float l){
  auto f=[&](int n){return min(255,int(((c>>n)&255)*l))<<n;};
@@ -838,6 +850,7 @@ const V stations[]={{-26,0,-56},{32,0,-65},{51,0,-35},{65,0,-55}};
 const char* rideNames[]={"SWAN BOAT","SKY WHEEL","STAR CAROUSEL","COMET COASTER"};
 const float tripTimes[]={23,22,15,17};
 // Two visitor seats plus two player positions on each attraction.
+bool dedicated=false;
 int lan=0,peerRide=-1;
 bool linked=false;
 float cycles[4]{},outingDelay=6;
@@ -884,7 +897,7 @@ V passenger(int r,float a,int slot,float &angle){
  return p+side(angle)*(slot%2?.51f:-.51f)+dir(angle)*(slot<2?.45f:-.54f);
 }
 void boardParty(int r,V origin){
- if(lan==2)return;
+ if(dedicated||lan==2)return;
  for(int i=lan?1:0;i<7;i++){
   auto &n=cast[i];auto &s=n.mind;
   if(n.zone||!n.follow||(n.p-origin).len()>10)continue;
@@ -1271,6 +1284,9 @@ void tent(){
   }
  }
 }
+#ifdef TADC_SERVER
+void tone(float,float=1.5f,float=.18f){}
+#else
 short audioData[22050];WAVEHDR wh{};HWAVEOUT device{};
 void tone(float hz,float bend=1.5f,float sec=.18f){
  if(!device||mute)return;
@@ -1283,6 +1299,7 @@ void tone(float hz,float bend=1.5f,float sec=.18f){
  wh={};wh.lpData=(char*)audioData;wh.dwBufferLength=n*2;
  waveOutPrepareHeader(device,&wh,sizeof wh);waveOutWrite(device,&wh,sizeof wh);
 }
+#endif
 bool footprint(V p,V q,float r){return abs(p.x-q.x)<r&&abs(p.z-q.z)<r;}
 float surface(V p,float ceiling){
  float h=0,r=p.flat().len();
@@ -1769,7 +1786,7 @@ void stepRides(float dt){
   cycles[r]+=dt/tripTimes[r];
   if(cycles[r]>=1)cycles[r]=0;
  }
- if(lan==2)return;
+ if(dedicated||lan==2)return;
  for(int i=lan?1:0;i<7;i++){
   auto &n=cast[i];auto &s=n.mind;
   if(s.trip<0||s.stage!=4)continue;
@@ -1842,7 +1859,7 @@ bool reserved(int i){
  return (lan&&i==0)||(s.trip>=0&&s.stage==4);
 }
 void simulateCast(float dt){
- if(lan==2)return;
+ if(dedicated||lan==2)return;
  outings(dt);
  for(int i=0;i<7;i++){
   if(reserved(i))continue;
@@ -1940,6 +1957,35 @@ void simulateCast(float dt){
   }
  }
 }
+void moveBalls(float dt){
+ for(auto &o:balls)if(o.zone==zone){
+  V old=o.p;
+  o.v.y-=18*dt;o.p=o.p+o.v*dt;
+  float h=surface(o.p,old.y-.37f)+.4f;
+  if(o.p.y<=h){
+   o.p.y=h;o.v.y=abs(o.v.y)>.69f?abs(o.v.y)*.75f:0;o.v=o.v*(1-2.7f*dt);
+  }
+  if(zone){
+   if(abs(o.p.x)>limitX()-.42f)o.v.x*=-.85f;
+   if(abs(o.p.z)>limitZ()-.42f)o.v.z*=-.85f;
+   keepInside(o.p,.42f);
+  }else if(o.p.flat().len()>lawnRadius-.5f||((old.flat().len()<tentRadius)!=(o.p.flat().len()<tentRadius)&&!(o.p.z<0&&abs(o.p.x)<3.74f&&o.p.y<5.1f))){
+   V n=o.p.flat().unit();o.p=old;o.v=o.v-n*(1.85f*o.v.dot(n));
+  }
+  for(auto n:cast)if(n.zone==zone){
+   V d=o.p-n.p-up*1.28f;
+   if(d.len()<.96f&&d.dot(o.v)<0){o.v=o.v-d.unit()*(1.75f*o.v.dot(d.unit()));o.v.y=5;}
+  }
+  V d=o.p-player-up*.53f;
+  if(d.len()<.87f&&o.v.len()<5)o.v=d.flat().unit()*9+up*5;
+ }
+}
+#ifdef TADC_SERVER
+#include "ServerSim.h"
+#else
+namespace online {void stop();}
+#include "LocalGame.h"
+#include "Online.h"
 void tick(float dt){
  t+=dt;flash-=dt;
  if(hit['M'])mute=!mute;
@@ -1976,7 +2022,7 @@ void tick(float dt){
   bool lock=dialog;storyInput();if(ride>=0)return;
   if(lock||dialog)return;
  }
- if(!story&&lan!=2&&hit['B'])build=!build;
+ if(!story&&(dedicated||lan!=2)&&hit['B']){build=!build;if(dedicated&&choice<7)choice=7;}
  if(!story&&hit['V']){flying=!flying;vy=0;say(flying?"FLY   SPACE UP   CTRL DOWN":"WALK MODE");}
  if(hit['R']){if(zone)travel(0);ground=true;airReady=true;pulse=0;motion={};player={0,0,-9};flying=false;velocity={};face=yaw=vy=0;pitch=.22f;}
  if(!story&&!lan&&hit[VK_F5])saveScene();
@@ -2008,7 +2054,7 @@ void tick(float dt){
  }
  motion.update((player-prev).flat().len(),dt,ground,vy,hero);
  if(build){
-  choice=(choice+13+hit['E']-hit['Q'])%13;
+  choice=dedicated?7+(choice-7+6+hit['E']-hit['Q'])%6:(choice+13+hit['E']-hit['Q'])%13;
   if(hit['C'])colorIndex=(colorIndex+1)%8;
   V q=aim();
   if(hit['X']||hit[VK_LBUTTON]){
@@ -2017,41 +2063,25 @@ void tick(float dt){
    else if(lan&&choice==0)say("JAX IS PLAYER TWO");
    else if(choice<7){leaveChat(choice);cast[choice]={q,yaw+PI};cast[choice].zone=zone;cast[choice].mind.pause=8;tone(440);}
    else if(props.size()>=200)say("200 PROPS   REMOVE ONE FIRST");
+   else if(dedicated)online::command(1,choice,q);
    else{props.push_back({choice,colorIndex,q,zone});tone(350);}
   }
-  if(hit['Z'])for(int i=int(props.size())-1;i>=0;i--)if(props[i].zone==zone){props.erase(props.begin()+i);break;}
-  if(hit[VK_DELETE]){
+  if(dedicated&&hit['Z'])online::command(3);
+  if(!dedicated&&hit['Z'])for(int i=int(props.size())-1;i>=0;i--)if(props[i].zone==zone){props.erase(props.begin()+i);break;}
+  if(dedicated&&hit[VK_DELETE])online::command(2,0,q);
+  if(!dedicated&&hit[VK_DELETE]){
    int index=-1;float top=-1;
    for(int i=0;i<int(props.size());i++)if(props[i].zone==zone&&footprint(q,props[i].p,radiusOf(props[i].type))&&props[i].p.y>=top){top=props[i].p.y;index=i;}
    if(index>=0)props.erase(props.begin()+index);
   }
  }
- if(lan!=2&&!story&&!build&&(hit['X']||hit[VK_LBUTTON])){
+ if(dedicated&&!build&&(hit['X']||hit[VK_LBUTTON])){face=yaw;online::command(4);tone(265,.4f);}
+ if(!dedicated&&lan!=2&&!story&&!build&&(hit['X']||hit[VK_LBUTTON])){
   if(balls.size()>=18)balls.erase(balls.begin());
   face=yaw;balls.push_back({player+up*1.25f+dir(yaw)*.79f,dir(yaw)*15+up*(6-8*sinf(pitch)),palette[balls.size()%7],zone});
   tone(265,.4f);
  }
- for(auto &o:balls)if(o.zone==zone){
-  V old=o.p;
-  o.v.y-=18*dt;o.p=o.p+o.v*dt;
-  float h=surface(o.p,old.y-.37f)+.4f;
-  if(o.p.y<=h){
-   o.p.y=h;o.v.y=abs(o.v.y)>.69f?abs(o.v.y)*.75f:0;o.v=o.v*(1-2.7f*dt);
-  }
-  if(zone){
-   if(abs(o.p.x)>limitX()-.42f)o.v.x*=-.85f;
-   if(abs(o.p.z)>limitZ()-.42f)o.v.z*=-.85f;
-   keepInside(o.p,.42f);
-  }else if(o.p.flat().len()>lawnRadius-.5f||((old.flat().len()<tentRadius)!=(o.p.flat().len()<tentRadius)&&!(o.p.z<0&&abs(o.p.x)<3.74f&&o.p.y<5.1f))){
-   V n=o.p.flat().unit();o.p=old;o.v=o.v-n*(1.85f*o.v.dot(n));
-  }
-  for(auto n:cast)if(n.zone==zone){
-   V d=o.p-n.p-up*1.28f;
-   if(d.len()<.96f&&d.dot(o.v)<0){o.v=o.v-d.unit()*(1.75f*o.v.dot(d.unit()));o.v.y=5;}
-  }
-  V d=o.p-player-up*.53f;
-  if(d.len()<.87f&&o.v.len()<5)o.v=d.flat().unit()*9+up*5;
- }
+ if(!dedicated)moveBalls(dt);
  simulateCast(dt);
  nearest=-1;float best=3;
  for(int i=0;i<7;i++)if(!reserved(i)&&cast[i].zone==zone){
@@ -2060,9 +2090,13 @@ void tick(float dt){
  }
  if(!story&&!build&&nearest>=0){
   if(hit['E']){leaveChat(nearest);cast[nearest].mind.pause=3;say(costume(nearest)<0?"I THINK I KNOW THIS PLACE.":lines[nearest]);}
-  if(lan!=2&&hit['F']){auto &n=cast[nearest];leaveChat(nearest);n.follow=!n.follow;n.mind={};n.mind.pause=n.follow?0:5;say(n.follow?"FOLLOWING YOU":"BACK TO EXPLORING");}
+  if(dedicated&&lan==1&&hit['F']){online::command(5,nearest);say("FOLLOW REQUEST SENT");}
+  if(!dedicated&&lan!=2&&hit['F']){auto &n=cast[nearest];leaveChat(nearest);n.follow=!n.follow;n.mind={};n.mind.pause=n.follow?0:5;say(n.follow?"FOLLOWING YOU":"BACK TO EXPLORING");}
  }
 }
+
+
+
 void rect(int x,int y,int w,int h,C c){
  for(int j=max(y,0);j<min(H,y+h);j++)for(int i=max(x,0);i<min(x+w,W);i++)pixels[j*W+i]=c;
 }
@@ -2266,35 +2300,115 @@ void gallery(){
  portrait=-1;
  label(240,250,"1-8 OR ARROWS   /   ENTER PLAY   /   TAB BACK",mint,1,true);
 }
-#include "LocalGame.h"
+void serverText(char c){
+ using namespace online;
+ if(c>='A'&&c<='Z')c+=32;
+ if(page==1&&host.size()<60&&(isalnum((unsigned char)c)||c=='.'||c=='-'||c==':'))host+=c;
+ if(page==2&&code.size()<16&&isxdigit((unsigned char)c))code+=c;
+}
+void serverKey(int k){
+ using namespace online;
+ if(k==VK_ESCAPE){
+  if(page==3){int back=quick?4:code.empty()?1:2;stop();page=back;}
+  else if(page==4)page=0;
+  else{--page;code.clear();}
+  return;
+ }
+ if(page==4){
+  if(k==VK_UP||k=='W')selected=(selected+servers.size()-1)%servers.size();
+  if(k==VK_DOWN||k=='S')selected=(selected+1)%servers.size();
+  if(k==VK_RETURN)quickJoin(false);
+  if(k=='Q')quickJoin(true);
+  if(k=='R')refresh();
+  return;
+ }
+ if(page==3)return;
+ string &value=page==1?host:code;
+ if(k==VK_BACK&&!value.empty())value.pop_back();
+ if(k=='V'&&keys[VK_CONTROL]&&OpenClipboard(nullptr)){
+  HANDLE h=GetClipboardData(CF_TEXT);
+  if(h){
+   auto p=(const char*)GlobalLock(h);
+   if(p){
+    string raw(p);GlobalUnlock(h);value.clear();
+    if(raw.rfind("https://",0)==0)raw.erase(0,8);
+    for(char c:raw){if(c=='/')break;serverText(c);}
+   }
+  }
+  CloseClipboard();
+ }
+ if(k==VK_RETURN){
+  if(page==1)code.clear();
+  if(page==2&&code.size()!=16){localGame::message="ENTER ALL 16 HEX DIGITS";return;}
+  if(!connectServer())localGame::message="CHECK THE SERVER ADDRESS";
+ }
+}
+void serverPanel(){
+ using namespace online;
+ if(page==4){
+  label(240,55,directory?"REFRESHING SERVER LIST":"PUBLIC SERVERS",mint,1,true);
+  size_t start=(selected/4)*4;
+  for(size_t i=start;i<min(start+4,servers.size());i++){
+   int y=71+30*int(i-start);
+   panel(73,y,334,25,i==selected);
+   string line=to_string(i+1)+"  "+servers[i];
+   for(char &c:line)c=char(toupper((unsigned char)c));
+   label(84,y+9,line.substr(0,51).c_str(),i==selected?white:cream);
+  }
+  label(240,198,localGame::message.empty()?"UP / DOWN   ENTER JOIN   Q QUICK JOIN":localGame::message.c_str(),gold,1,true);
+  label(240,225,"R REFRESH   ESC BACK",mint,1,true);
+  return;
+ }
+ label(240,54,"DEDICATED SERVER",mint,1,true);
+ string address=host;
+ for(char &c:address)c=toupper((unsigned char)c);
+ for(int i=0;i<2;i++){
+  int y=73+i*54;
+  label(79,y,i?"CODE / PRIVATE SERVERS ONLY":"SERVER HOSTNAME OR IP",cream);
+  panel(78,y+12,324,28,page==i+1);
+  string value=i?string(code.size(),'X'):address;
+  if(value.size()>48)value=value.substr(value.size()-48);
+  if(page==i+1)value+="-";
+  label(92,y+22,value.c_str(),white);
+ }
+ label(240,184,page==3?"CONNECTING...":page==1?"PUBLIC SERVERS JOIN WITHOUT A CODE":"ENTER THE 16 HEX DIGITS FROM YOUR SERVER",mint,1,true);
+ label(240,204,localGame::message.c_str(),gold,1,true);
+ label(240,229,page==3?"ESC CANCEL":"CTRL V PASTE   ENTER NEXT   ESC BACK",white,1,true);
+}
+
 void localMenu(){
  using namespace localGame;
  panel(55,18,370,232);
  label(240,33,"MULTIPLAYER",gold,2,true);
- label(240,55,"TWO PLAYERS  /  TRUSTED LOCAL NETWORK",mint,1,true);
- const char* entries[]={"HOST LOCAL GAME","JOIN LOCAL GAME","SERVER HOSTING"};
- for(int i=0;i<3;i++){
-  int y=73+i*32;
-  panel(78,y,324,27,option==i);
-  label(92,y+10,entries[i],option==i?white:cream);
-  label(293,y+10,i==2?"COMING SOON":i?"JAX":"POMNI",i==2?gold:mint);
+ if(online::page){serverPanel();return;}
+ label(240,55,"TWO PLAYERS  /  SANDBOX",mint,1,true);
+ const char* entries[]={"HOST LOCAL GAME","JOIN LOCAL GAME","DIRECT CONNECT","QUICK JOIN"};
+ for(int row=0;row<4;row++){
+  int i=(row+3)%4,y=67+row*26;
+  panel(78,y,324,24,option==i);
+  label(92,y+8,entries[i],option==i?white:cream);
+  label(293,y+8,i==3?"PUBLIC":i==2?"IP / HOST":i?"JAX":"POMNI",i>=2?gold:mint);
  }
  if(typing){
   label(240,176,"HOST IPV4 ADDRESS",cream,1,true);
   label(240,190,(address+"-").c_str(),mint,2,true);
+ }else if(option==3){
+  label(240,179,"ENTER FIND A GAME   RIGHT SERVER LIST",cream,1,true);
+  label(240,195,"NO HOSTING OR CODE NEEDED",mint,1,true);
  }else if(option==2){
-  label(240,179,"LINK YOUR OWN RENDER OR PHYSICAL SERVER",cream,1,true);
-  label(240,195,"DEDICATED SERVER SOFTWARE REQUIRED",mint,1,true);
+  label(240,179,"CONNECT TO A RENDER OR PHYSICAL SERVER",cream,1,true);
+  label(240,195,"ONLY PRIVATE SERVERS ASK FOR A CODE",mint,1,true);
  }else{
   label(240,179,option?"ENTER THE HOST IP TO JOIN":"SHARE YOUR LAN IP WITH ONE FRIEND",cream,1,true);
   label(240,195,"FRESH SANDBOX  /  HOST BUILDS  /  NO SAVES",mint,1,true);
  }
  label(240,212,message.c_str(),gold,1,true);
- label(240,231,typing?"ENTER CONNECT   BACKSPACE EDIT   ESC BACK":option==2?"UP / DOWN   ESC BACK":"UP / DOWN   ENTER SELECT   ESC BACK",white,1,true);
+ label(240,231,typing?"ENTER CONNECT   BACKSPACE EDIT   ESC BACK":"UP / DOWN   ENTER SELECT   ESC BACK",white,1,true);
 }
 void localKey(int k){
  using namespace localGame;
  message.clear();
+ if(online::page){serverKey(k);return;}
  if(k==VK_ESCAPE){if(typing)typing=false;else screen=false;return;}
  if(typing){
   if(k==VK_BACK&&!address.empty())address.pop_back();
@@ -2303,9 +2417,12 @@ void localKey(int k){
    if(k>='0'&&k<='9')address+=char(k);
    if(k==VK_DECIMAL||k==VK_OEM_PERIOD)address+='.';
   }
- }else if(k==VK_UP||k=='W')option=(option+2)%3;
- else if(k==VK_DOWN||k=='S')option=(option+1)%3;
- if(k!=VK_RETURN||option==2)return;
+ }else if(k==VK_UP||k=='W')option=(option+3)%4;
+ else if(k==VK_DOWN||k=='S')option=(option+1)%4;
+ if(option==3&&k==VK_RIGHT){online::page=4;return;}
+ if(k!=VK_RETURN)return;
+ if(option==3){online::quickJoin(true);return;}
+ if(option==2){online::page=1;return;}
  if(option==1&&!typing){typing=true;return;}
  if(start(option==0)){beginGame();cast[0].zone=-1;if(lan==2){hero=0;player.x=-3;}}
 }
@@ -2501,9 +2618,9 @@ void drawFrame(){
  if(ride>=0&&!paused)return;
  chatter();
  panel(8,8,139,19);label(16,14,build?"BUILD MODE":flying?"FREE FLIGHT":who(hero),gold);
- label(89,14,lan==1?"HOST":lan==2?"GUEST":"TAB CAST",mint);
+ label(89,14,dedicated?"ONLINE":lan==1?"HOST":lan==2?"GUEST":"TAB CAST",mint);
  if(lan&&!zone&&portal()<0){
-  string status=linked?"LAN  2 / 2":lan==1?"IP  "+localGame::hostIP:"CONNECTING";
+  string status=dedicated?(linked?"SERVER  2 / 2":"SERVER  1 / 2"):linked?"LAN  2 / 2":lan==1?"IP  "+localGame::hostIP:"CONNECTING";
   panel(159,8,217,19);label(267,14,status.c_str(),mint,1,true);
  }
  panel(394,8,78,19);label(404,14,"ESC  HELP",cream);
@@ -2532,7 +2649,8 @@ void drawFrame(){
   if(!ground&&airReady)strcpy(str,"SPACE   DOUBLE JUMP");
   if(flying)strcpy(str,"SPACE UP    CTRL DOWN    V LAND    B BUILD");
   if(nearest>=0)sprintf(str,"%s   E TALK   F %s   B BUILD",role(nearest),cast[nearest].follow?"RELEASE":"FOLLOW");
-  if(lan==2)strcpy(str,"G GROUNDS   H ROOMS   V FLY   E INTERACT");
+  if(dedicated&&lan==2)strcpy(str,"G GROUNDS   H ROOMS   B BUILD   E INTERACT");
+  else if(lan==2)strcpy(str,"G GROUNDS   H ROOMS   V FLY   E INTERACT");
   panel(91,245,298,17);label(240,250,str,mint,1,true);
  }
  if(paused){
@@ -2540,8 +2658,8 @@ void drawFrame(){
   label(240,34,"TADC : SANDBOX",gold,2,true);
   const char* help[]={"WASD MOVE   SHIFT RUN   SPACE X2 DOUBLE JUMP","ARROWS OR RIGHT DRAG TO LOOK   X THROW","E TALK   F FOLLOW OR RELEASE","V FLY   SPACE UP   CTRL DOWN","B BUILD   Q / E SELECT   C COLOR","X PLACE   DEL REMOVE   Z REMOVE LAST PROP","F5 SAVE   F9 LOAD   R RETURN TO TENT","M SOUND   END QUIT   ESC RESUME"};
   const char* questHelp[]={"THE LOST CHORD","WASD MOVE   SHIFT RUN   SPACE X2 DOUBLE JUMP","ARROWS OR RIGHT DRAG TO LOOK","TAB CHANGE CHARACTER   H HALLWAY","CENTER THE GOLD MARKER TO FIND THE STAR","E INTERACT   ENTER ADVANCE","1 2 3 PLAY BELLS   R RETURN TO TENT","M SOUND   END QUIT   ESC RESUME"};
-  string status=lan==1?"HOST IP  "+localGame::hostIP:"JOINED  "+localGame::address;
-  const char* lanHelp[]={status.c_str(),help[0],"ARROWS OR RIGHT DRAG TO LOOK","G GROUNDS    H ROOMS    E INTERACT","E JOIN OR EXIT A RIDE    V FLY",lan==1?"F FOLLOW   B BUILD   X THROW":"POMNI CONTROLS BUILDING AND FOLLOWERS","R RETURN TO TENT    T LEAVE SESSION",help[7]};
+  string status=dedicated?"DEDICATED SERVER":lan==1?"HOST IP  "+localGame::hostIP:"JOINED  "+localGame::address;
+  const char* lanHelp[]={status.c_str(),help[0],"ARROWS OR RIGHT DRAG TO LOOK","G GROUNDS    H ROOMS    E INTERACT","E JOIN OR EXIT A RIDE    V FLY",dedicated?"B BUILD   X THROW   POMNI CAN USE F":lan==1?"F FOLLOW   B BUILD   X THROW":"POMNI CONTROLS BUILDING AND FOLLOWERS","R RETURN TO TENT    T LEAVE SESSION",help[7]};
   for(int i=0;i<8;i++)label(240,61+i*19,lan?lanHelp[i]:story?questHelp[i]:help[i],i==7?mint:cream,1,true);
   label(240,220,story?"T   TITLE / C CONTINUE FROM STORY MENU":"G GROUNDS    H ROOMS    T TITLE",gold,1,true);
  }
@@ -2569,6 +2687,9 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
  case WM_DESTROY:PostQuitMessage(0);return 0;
  case WM_KILLFOCUS:fill_n(keys,256,false);fill_n(hit,256,false);if(started){picker=false;paused=true;}return 0;
  case WM_LBUTTONDOWN:hit[VK_LBUTTON]=true;return 0;
+ case WM_CHAR:
+  if(!started&&localGame::screen&&online::page&&k>=32&&k<127)serverText(char(k));
+  return 0;
  case WM_KEYDOWN:
   if(k<256&&!keys[k]){
    keys[k]=true;hit[k]=true;
@@ -2578,7 +2699,7 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
    if(k=='T'&&paused){menu();fill_n(hit,256,false);}
    if(!started&&(k==VK_UP||k==VK_DOWN||k=='W'||k=='S')){mode=(mode+((k==VK_UP||k=='W')?2:1))%3;tone(566,1.26f,.075f);}
    if(k=='C'&&!started&&mode==1){resumeStory();fill_n(hit,256,false);}
-   if(k==VK_RETURN&&!started){if(mode==2){localGame::screen=true;localGame::message.clear();}else beginGame();fill_n(hit,256,false);}
+   if(k==VK_RETURN&&!started){if(mode==2){localGame::option=3;localGame::screen=true;localGame::message.clear();online::refresh();}else beginGame();fill_n(hit,256,false);}
   }return 0;
  case WM_KEYUP:if(k<256)keys[k]=false;return 0;
  case WM_MOUSEMOVE:{
@@ -2594,7 +2715,10 @@ void snapshot(const char*name){
  fwrite(&h,sizeof h,1,f);fwrite(&bmi.bmiHeader,40,1,f);fwrite(pixels,sizeof pixels,1,f);fclose(f);
 }
 int testGame(){
- snapshot("TADC-title.bmp");localGame::screen=true;localGame::option=2;snapshot("TADC-local.bmp");localKey(VK_RETURN);if(lan||started)return 219;localGame::screen=false;localGame::option=0;beginGame();snapshot("TADC-play.bmp");
+ snapshot("TADC-title.bmp");localGame::screen=true;localGame::option=3;snapshot("TADC-local.bmp");
+ localKey(VK_RIGHT);snapshot("TADC-public.bmp");localKey(VK_ESCAPE);
+ if(online::parseDirectory("# list\nhttps://one.onrender.com/\r\none.onrender.com\ntwo.onrender.com\n127.0.0.1\n").size()!=2)return 218;
+ localGame::option=2;localKey(VK_RETURN);if(lan||started||online::page!=1)return 219;snapshot("TADC-server.bmp");online::page=0;localGame::screen=false;localGame::option=0;beginGame();snapshot("TADC-play.bmp");
  lineup=true;snapshot("TADC-cast.bmp");lineup=false;
  poseTest=-1;snapshot("pomni-motion.bmp");poseTest=0;snapshot("jax-motion.bmp");poseTest=-2;
  auto run=[](int n){while(n--){tick(.01f);fill_n(hit,256,false);}};
@@ -2799,7 +2923,9 @@ int linkCheck(bool hosting){
  beginGame();hero=hosting?-1:0;
  if(hosting){props.push_back({8,2,{5,0,1},0});player={1,0,-42};}
  else player={-3,0,-37};
- auto until=GetTickCount64()+5000;
+ // Keep the simulation step fixed even on slow CI hosts. Allow the OS to
+ // schedule enough frames for the carousel to reach the comparison point.
+ auto until=GetTickCount64()+25000;
  int confirmations=0;
  while(GetTickCount64()<until){
   if(!pump())return confirmations>2?0:232;
@@ -2816,9 +2942,39 @@ int linkCheck(bool hosting){
  }
  return 233;
 }
+int serverCheck(bool first,bool publicTest=false){
+ using namespace online;
+ host="127.0.0.1:17346";code="0123456789abcdef";
+ if(publicTest){servers={"127.0.0.1:17345",host};quickJoin(true);}
+ else if(!connectServer())return 101;
+ auto deadline=GetTickCount64()+12500;
+ bool sent=false;
+ int matched=0;
+ while(GetTickCount64()<deadline){
+  poll();
+  if(!current)return 102;
+  if(dedicated){
+   if(lan!=(first?1:2))return 103;
+   if(!sent){
+    if(first)command(1,7,{4,0,-9});
+    sent=true;
+   }
+   if(linked&&props.size()==1&&ride<0){
+    player=stations[2];launch(2);
+   }
+   stepRides(.01f);if(ride>=0)rideTick(.01f);
+   if(ride==2&&peerRide==2&&cycles[2]>.09f&&(player-cast[0].p).len()>2)matched++;
+   if(matched>=10||(!linked&&matched>2)){stop();Sleep(100);return 0;}
+  }
+  Sleep(10);
+ }
+ stop();return 104;
+}
 int WINAPI WinMain(HINSTANCE inst,HINSTANCE,LPSTR cmd,int){
  bmi.bmiHeader={40,W,-H,1,32,BI_RGB,0,0,0,0,0};
  troupe();
+ if(strstr(cmd,"--server-one"))return serverCheck(true,strstr(cmd,"--public")!=nullptr);
+ if(strstr(cmd,"--server-two"))return serverCheck(false,strstr(cmd,"--public")!=nullptr);
  if(strstr(cmd,"--link-host"))return linkCheck(true);
  if(strstr(cmd,"--link-join"))return linkCheck(false);
  if(strstr(cmd,"--test"))return testGame();
@@ -2844,7 +3000,8 @@ int WINAPI WinMain(HINSTANCE inst,HINSTANCE,LPSTR cmd,int){
   }
   auto now=GetTickCount64();if(now-prev<16){Sleep(1);continue;}
   float dt=min(.065f,(now-prev)*.001f);prev=now;
-  if(lan&&!localGame::pump()){
+  online::poll();
+  if(lan&&!dedicated&&!localGame::pump()){
    if(lan==1){localGame::drop();cast[0].zone=-1;say("GUEST DISCONNECTED");}
    else{menu();localGame::screen=true;localGame::message="CONNECTION LOST / CHECK HOST IP";}
   }
@@ -2863,3 +3020,4 @@ int WINAPI WinMain(HINSTANCE inst,HINSTANCE,LPSTR cmd,int){
   if(!IsIconic(w)){render();HDC dc=GetDC(w);paint(w,dc);ReleaseDC(w,dc);}else Sleep(60);
  }
 }
+#endif

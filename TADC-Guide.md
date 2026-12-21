@@ -16,7 +16,7 @@ The host controls building, throwing balls and followers. Both players can explo
 
 If joining fails, check the address, that both PCs can reach each other and that the host allows the game on TCP port 42842 on the private network. An address of 127.0.0.1 only works on the same computer.
 
-**Server Hosting** is coming soon. Linking your own Render instance or physical server will require dedicated server software. This build does not include that software or connect to a hosting service.
+**Multiplayer → Quick Join** tries the [public server list](https://github.com/kradenlabs/tadc-ss/blob/main/public-servers.txt). Press Right on Quick Join to choose a server or R in the list to refresh. **Direct Connect** accepts an address and requests a code only for private servers. Public players can modify shared builds. See [server software and downloads](https://github.com/kradenlabs/tadc-ss) for hosting.
 
 ## Solo play
 

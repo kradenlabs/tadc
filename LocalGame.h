@@ -1,3 +1,4 @@
+#include "Wire.h"
 // Private IPv4, two Windows clients running the same build. The host owns
 // world state. Only pose and ride requests are accepted from the visitor.
 namespace localGame {
@@ -7,18 +8,6 @@ bool connecting=false,ready=false,screen=false,typing=false;
 int option=0;
 string address,hostIP,message;
 ULONGLONG lastRx=0,lastTx=0;
-struct Pose {V p;float angle;Motion m;int area,partner,topic;float chat;};
-struct Frame {
- unsigned version;
- int riding;
- float clocks[4];
- Pose people[7];
- int count;
- Prop items[200];
- int ballCount;
- Toss thrown[18];
-};
-static_assert(sizeof(Pose)==56 && sizeof(Prop)==24 && sizeof(Toss)==32);
 Frame incoming{},outgoing{};
 int received=0,pending=0;
 bool local(in_addr addr){
@@ -44,6 +33,7 @@ void drop(){
  received=pending=0;lastTx=0;
 }
 void stop(){
+ online::stop();
  drop();
  if(listener!=INVALID_SOCKET)closesocket(listener);
  listener=INVALID_SOCKET;lan=0;screen=typing=false;
@@ -78,30 +68,6 @@ bool start(bool hosting,bool loop=false){
  }
  screen=typing=false;return true;
 }
-bool bounded(float v,float limit){return isfinite(v)&&abs(v)<=limit;}
-bool validPoint(V v){return bounded(v.x,256)&&bounded(v.z,256)&&bounded(v.y,256);}
-bool areaOK(int z){return z>=0&&z<=9;}
-bool valid(const Frame &f){
- if(f.version!=0x54414403||f.riding < -1||f.riding>3)return false;
- for(float u:f.clocks)if(!(u>=0&&u<=1))return false;
- for(int i=0;i<(lan==1?1:7);i++){
-  auto &p=f.people[i];auto &m=p.m;
-  if(!validPoint(p.p)||!bounded(p.angle,100000)||!areaOK(p.area)||
-     !bounded(m.wave,10)||!bounded(m.phase,100000)||!bounded(m.speed,12)||
-     !bounded(m.air,2)||!bounded(m.fall,10)||!bounded(m.land,2)||
-     p.partner< -1||p.partner>=7||p.topic<0||p.topic>=int(sizeof(banter)/sizeof(*banter))||!bounded(p.chat,10))return false;
- }
- if(lan==1)return true;
- if(f.count<0||f.count>200||f.ballCount<0||f.ballCount>18)return false;
- for(int i=0;i<f.count;i++){
-  auto &o=f.items[i];
-  if(!areaOK(o.zone)||!validPoint(o.p)||o.type<7||o.type>12||o.color<0||o.color>=8)return false;
- }
- for(int i=0;i<f.ballCount;i++){
-  auto &o=f.thrown[i];if(!areaOK(o.zone)||!validPoint(o.p)||!validPoint(o.v))return false;
- }
- return true;
-}
 void capture(Frame &f){
  f.version=0x54414403;f.riding=ride;copy_n(cycles,4,f.clocks);
  f.people[0]={player,face,motion,zone,-1,0,0};
@@ -115,14 +81,14 @@ void capture(Frame &f){
 }
 void applyFrame(const Frame &f){
  int r=f.riding;
- if(lan==1&&r>=0&&r!=peerRide&&!cycles[r])cycles[r]=max(.00001f,f.clocks[r]);
+ if(!dedicated&&lan==1&&r>=0&&r!=peerRide&&!cycles[r])cycles[r]=max(.00001f,f.clocks[r]);
  peerRide=r;
- for(int i=0;i<(lan==1?1:7);i++){
+ for(int i=0;i<(!dedicated&&lan==1?1:7);i++){
   auto &p=f.people[i];auto &n=cast[i];
   n.p=p.p;n.zone=p.area;n.walk=p.m;n.a=p.angle;
   n.mind.partner=p.partner;n.mind.topic=p.topic;n.mind.chat=p.chat;
  }
- if(lan==2){
+ if(dedicated||lan==2){
   for(int j=0;j<4;j++)if(j!=ride||f.clocks[j]>0)cycles[j]=f.clocks[j];
   props.assign(f.items,f.items+f.count);balls.assign(f.thrown,f.thrown+f.ballCount);
  }
@@ -151,7 +117,7 @@ bool pump(){
   if(n<=0)return false;
   received+=n;
   if(received==sizeof(Frame)){
-   if(!valid(incoming))return false;
+   if(!valid(incoming,lan==1))return false;
    applyFrame(incoming);received=0;lastRx=now;
   }
  }

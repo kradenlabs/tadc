@@ -6,3 +6,6 @@
 *.save
 *.log
 *.tmp
+*.zip
+/tadc-world
+.env
