@@ -21,6 +21,10 @@ node -e "console.log(require('node:crypto').randomBytes(8).toString('hex'))"
 
 Use a single instance. When the service is ready, open its `/health` endpoint and check for `ok`. Paste the service hostname into Direct Connect, for example `my-game.onrender.com`. Enter the private code only if prompted. A sleeping service may need time to wake up. The world resets when the process restarts. See [Render web services](https://render.com/docs/web-services) and [Blueprint configuration](https://render.com/docs/blueprint-spec).
 
+## Server admin
+
+Set **TADC_AP** in your service environment to a strong admin password separate from **TADC_CODE**. Restart the server and open the service's base HTTPS URL or `http://127.0.0.1:10000/` on the host PC. Without TADC_AP, admin access is disabled. Sign in to view players, pause or resume new joins and disconnect players. Use HTTPS for remote access.
+
 ## Manual operation
 
 Build on Windows with **build-server.bat** using MinGW-w64, or on Linux x86-64 with a C++17 toolchain.

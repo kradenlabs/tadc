@@ -4,3 +4,6 @@
 !Wire.h
 !server.cjs
 !Dockerfile
+!admin.cjs
+!admin.js
+!admin.html
